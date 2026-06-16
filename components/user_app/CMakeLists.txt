@@ -1,0 +1,4 @@
+idf_component_register(
+    SRCS "user_app.cpp"
+    PRIV_REQUIRES port_bsp app_bsp lvgl__lvgl freertos log esp_timer
+    INCLUDE_DIRS "./")
