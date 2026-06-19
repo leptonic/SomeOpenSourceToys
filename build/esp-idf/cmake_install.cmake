@@ -564,6 +564,11 @@ endif()
 
 if(NOT CMAKE_INSTALL_LOCAL_ONLY)
   # Include the install script for the subdirectory.
+  include("C:/Users/yibo9/WorkBuddy/2026-05-28-23-07-06/ClockTemp_ESPIDF/build/esp-idf/web_server/cmake_install.cmake")
+endif()
+
+if(NOT CMAKE_INSTALL_LOCAL_ONLY)
+  # Include the install script for the subdirectory.
   include("C:/Users/yibo9/WorkBuddy/2026-05-28-23-07-06/ClockTemp_ESPIDF/build/esp-idf/main/cmake_install.cmake")
 endif()
 

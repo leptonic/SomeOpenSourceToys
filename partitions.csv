@@ -1,5 +1,5 @@
 # Name,   Type, SubType, Offset,  Size, Flags
-# Note: if you have increased the bootloader size, make sure to update the offsets to avoid overlap
+# Note: ESP32-S3 has 16MB flash. Factory app uses 4MB.
 nvs,      data, nvs,     0x9000,  0x6000,
 phy_init, data, phy,     0xF000,  0x1000,
-factory,  app,  factory, 0x10000, 2M,
+factory,  app,  factory, 0x10000, 4M,

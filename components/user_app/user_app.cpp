@@ -24,10 +24,15 @@
  *   - Date: above clock
  *   - Divider: below clock
  *   - WiFi IP: top-right corner, small font
+ *
+ * Colons:
+ *   - Both colons shifted 8px right from original position
+ *   - MM:SS colon blinks once per second
+ *   - HH:MM colon blinks once per minute
  */
-
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <esp_log.h>
@@ -35,6 +40,8 @@
 #include "user_app.h"
 #include "i2c_equipment.h"
 #include "lvgl_bsp.h"
+
+LV_FONT_DECLARE(chinese_16);
 
 static const char *TAG = "ClockApp";
 
@@ -51,6 +58,7 @@ static I2cMasterBus *i2cbus = NULL;
 #define GAP_DIGIT        2          // px gap between two digits in same group
 #define GAP_GROUP        6          // px gap between HH/MM/SS groups
 #define COLON_W         18          // width reserved for ":" character
+#define COLON_SHIFT      8          // extra px to shift colons right (user request)
 
 // Vertical offset to centre the label text within the card.
 // montserrat_48 line_height = 52px; DIGIT_H = 64px.
@@ -77,12 +85,18 @@ static lv_obj_t    *colon_labels[2];
 static lv_obj_t    *divider_line;
 static lv_obj_t    *date_label;
 static lv_obj_t    *wifi_ip_label;     // top-right corner
+static lv_obj_t    *text_line_labels[4]; // bottom-half 4 text lines
 
 static bool         theme_is_day = true;
 
 // Shared IP string (written by wifi task, read by display task)
 static char         s_ip_str[20]  = "";
 static bool         s_ip_dirty    = false;
+
+// Colon blink state
+static bool         s_colon_blink_on[2] = {true, true};
+static int8_t      s_last_second  = -1;
+static int8_t      s_last_minute  = -1;
 
 static const char *weekdays_full[] = {
     "Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"
@@ -126,6 +140,10 @@ static void apply_theme(bool is_day) {
     lv_obj_set_style_bg_color(divider_line, fg_text, 0);
     lv_obj_set_style_text_color(date_label, fg_text, 0);
     lv_obj_set_style_text_color(wifi_ip_label, fg_text, 0);
+
+    for (int i = 0; i < 4; i++)
+        if (text_line_labels[i])
+            lv_obj_set_style_text_color(text_line_labels[i], fg_text, 0);
 }
 
 // ─── Flip one digit (both labels move UP, new comes from above) ──────────────
@@ -266,7 +284,7 @@ void UserApp_UiInit() {
         return start_x + g*(GROUP_W + GAP_GROUP) + p*(DIGIT_W + GAP_DIGIT);
     };
     auto colon_x = [&](int g) -> int32_t {
-        return start_x + g*(GROUP_W + GAP_GROUP) + 2*DIGIT_W + GAP_DIGIT;
+        return start_x + g*(GROUP_W + GAP_GROUP) + 2*DIGIT_W + GAP_DIGIT + COLON_SHIFT;
     };
 
     // HH MM SS digit slots
@@ -274,7 +292,7 @@ void UserApp_UiInit() {
         create_flip_digit(&digits[i], screen_main, digit_x(i), CLOCK_Y,
                           card_init, text_init, fold_init);
 
-    // Colons between HH:MM and MM:SS
+    // Colons between HH:MM and MM:SS (shifted right by COLON_SHIFT px)
     // Colon y: vertically centred within DIGIT_H
     // montserrat_48 ":" is taller than digits, offset +4 looks balanced
     colon_labels[0] = create_colon(screen_main, colon_x(0), CLOCK_Y + 4, fg_init);
@@ -307,6 +325,27 @@ void UserApp_UiInit() {
 
     // Apply initial theme
     apply_theme(true);
+
+    // ── Bottom-half text lines (4 lines, centered) ────────────────────────
+    //   Screen 400×300. Clock ends ~y=147, divider at ~y=161.
+    //   Bottom area: y=170..299 (130px). 4 lines × 32px = 128px.
+    //   Start at y=175 so last line ends at ~y=175+3*32+20=291 (9px margin).
+    static const char *default_lines[4] = {
+        "白日何短短 百年苦易满",
+        "苍穹浩茫茫 万劫太极长",
+        "麻姑垂两鬓 一半已成霜",
+        "天公见玉女 大笑亿千场"
+    };
+    const int32_t LINE_Y[4] = {175, 207, 239, 271};
+    for (int i = 0; i < 4; i++) {
+        text_line_labels[i] = lv_label_create(screen_main);
+        lv_label_set_text(text_line_labels[i], default_lines[i]);
+        lv_obj_set_style_text_font(text_line_labels[i], &chinese_16, 0);
+        lv_obj_set_style_text_color(text_line_labels[i], fg_init, 0);
+        lv_obj_set_style_text_align(text_line_labels[i], LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_width(text_line_labels[i], 380);
+        lv_obj_align(text_line_labels[i], LV_ALIGN_TOP_MID, 0, LINE_Y[i]);
+    }
 }
 
 // ─── WiFi status update (called from wifi event task) ────────────────────────
@@ -320,7 +359,30 @@ void UserApp_SetWifiStatus(const char *ip_str) {
     s_ip_dirty = true;
 }
 
-// ─── Display update (called every 3 seconds) ─────────────────────────────────
+// ─── NTP sync callback (called from wifi_station after NTP sync) ───────────
+void UserApp_OnNtpSynced(void) {
+    time_t now = 0;
+    struct tm timeinfo = {0};
+    time(&now);
+    localtime_r(&now, &timeinfo);
+
+    int year   = timeinfo.tm_year + 1900;
+    int month  = timeinfo.tm_mon  + 1;
+    int day    = timeinfo.tm_mday;
+    int hour   = timeinfo.tm_hour;
+    int minute = timeinfo.tm_min;
+    int second = timeinfo.tm_sec;
+
+    ESP_LOGI(TAG, "NTP synced → writing RTC: %04d/%02d/%02d %02d:%02d:%02d",
+             year, month, day, hour, minute, second);
+
+    if (Lvgl_lock(500)) {
+        Rtc_SetTime(year, month, day, hour, minute, second);
+        Lvgl_unlock();
+    }
+}
+
+// ─── Display update (called every second) ────────────────────────────────────
 static void update_display() {
     rtcTimeStruct_t rtcData;
     Rtc_GetTime(&rtcData);
@@ -342,6 +404,29 @@ static void update_display() {
         flip_digit(&digits[3], (int8_t)(rtcData.minute % 10));
         flip_digit(&digits[4], (int8_t)(rtcData.second / 10));
         flip_digit(&digits[5], (int8_t)(rtcData.second % 10));
+
+        // ── Colon blink logic ──────────────────────────────────────────
+        // MM:SS colon (index 1): blink once per second
+        if (rtcData.second != s_last_second) {
+            s_last_second = (int8_t)rtcData.second;
+            s_colon_blink_on[1] = !s_colon_blink_on[1];
+            if (s_colon_blink_on[1]) {
+                lv_obj_clear_flag(colon_labels[1], LV_OBJ_FLAG_HIDDEN);
+            } else {
+                lv_obj_add_flag(colon_labels[1], LV_OBJ_FLAG_HIDDEN);
+            }
+        }
+
+        // HH:MM colon (index 0): blink once per minute
+        if (rtcData.minute != s_last_minute) {
+            s_last_minute = (int8_t)rtcData.minute;
+            s_colon_blink_on[0] = !s_colon_blink_on[0];
+            if (s_colon_blink_on[0]) {
+                lv_obj_clear_flag(colon_labels[0], LV_OBJ_FLAG_HIDDEN);
+            } else {
+                lv_obj_add_flag(colon_labels[0], LV_OBJ_FLAG_HIDDEN);
+            }
+        }
 
         // Date (update on minute change)
         static int8_t last_min = -1;
@@ -390,10 +475,10 @@ static void set_rtc_to_compile_time() {
 
 // ─── Display update task ─────────────────────────────────────────────────────
 static void ClockTask(void *arg) {
-    ESP_LOGI(TAG, "Display task started (3s refresh)");
+    ESP_LOGI(TAG, "Display task started (1s refresh with colon blink)");
     while (1) {
         update_display();
-        vTaskDelay(pdMS_TO_TICKS(3000));  // update every 3 seconds
+        vTaskDelay(pdMS_TO_TICKS(1000));  // update every 1 second
     }
 }
 
@@ -412,4 +497,18 @@ void UserApp_AppInit() {
 // ─── Task init ───────────────────────────────────────────────────────────────
 void UserApp_TaskInit() {
     xTaskCreatePinnedToCore(ClockTask, "ClockApp", 6 * 1024, NULL, 3, NULL, 1);
+}
+
+// ─── Set bottom-half text lines (call from any task) ──────────────────────────
+void UserApp_SetLines(const char *l1, const char *l2,
+                      const char *l3, const char *l4) {
+    const char *lines[4] = {l1, l2, l3, l4};
+    if (Lvgl_lock(100)) {
+        for (int i = 0; i < 4; i++) {
+            if (lines[i] && text_line_labels[i]) {
+                lv_label_set_text(text_line_labels[i], lines[i]);
+            }
+        }
+        Lvgl_unlock();
+    }
 }

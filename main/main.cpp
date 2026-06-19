@@ -9,6 +9,7 @@
 #include "user_app.h"
 #include "user_config.h"
 #include "wifi_station.h"
+#include "web_server.h"
 
 DisplayPort RlcdPort(12,11,5,40,41,LCD_WIDTH,LCD_HEIGHT);
 
@@ -41,4 +42,7 @@ extern "C" void app_main(void)
 
 	// Start WiFi (non-blocking, event-driven)
 	WifiStation_Start();
+
+	// Start HTTP web server (runs on port 80)
+	WebServer_Start();
 }

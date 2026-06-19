@@ -88,4 +88,5 @@ $<TARGET_FILE:__idf_lvgl__lvgl>
 $<TARGET_FILE:__idf_app_bsp>
 $<TARGET_FILE:__idf_user_app>
 $<TARGET_FILE:__idf_wifi_station>
+$<TARGET_FILE:__idf_web_server>
 $<TARGET_FILE:__idf_main>
