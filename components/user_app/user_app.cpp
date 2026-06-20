@@ -33,6 +33,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include <math.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <esp_log.h>
@@ -40,6 +41,7 @@
 #include "user_app.h"
 #include "i2c_equipment.h"
 #include "lvgl_bsp.h"
+#include "mpu6050.h"
 
 LV_FONT_DECLARE(chinese_16);
 
@@ -47,6 +49,34 @@ static const char *TAG = "ClockApp";
 
 // ─── Sensor / RTC objects ────────────────────────────────────────────────────
 static I2cMasterBus *i2cbus = NULL;
+
+// ─── I2C bus scan for debugging ────────────────────────────────────────────
+static void scan_i2c_bus() {
+    if (!i2cbus) return;
+    
+    i2c_master_bus_handle_t bus_handle = i2cbus->Get_I2cBusHandle();
+    ESP_LOGI(TAG, "Scanning I2C bus (SDA=GPIO13, SCL=GPIO14)...");
+    ESP_LOGI(TAG, "Expected devices:");
+    ESP_LOGI(TAG, "  RTC (PCF85063): 0x51");
+    ESP_LOGI(TAG, "  Temp/Humid (SHTC3): 0x70");
+    ESP_LOGI(TAG, "  MPU6050: 0x68 or 0x69");
+    ESP_LOGI(TAG, "Found devices:");
+    
+    int found_count = 0;
+    for (uint8_t addr = 1; addr < 127; addr++) {
+        esp_err_t ret = i2c_master_probe(bus_handle, addr, 100);
+        if (ret == ESP_OK) {
+            ESP_LOGI(TAG, "  -> Found device at 0x%02X (%d)", addr, addr);
+            found_count++;
+        }
+    }
+    
+    if (found_count == 0) {
+        ESP_LOGW(TAG, "No I2C devices found! Check wiring and power.");
+    } else {
+        ESP_LOGI(TAG, "Total: %d device(s) found", found_count);
+    }
+}
 
 // ─── Flip-digit constants ────────────────────────────────────────────────────
 #define DIGIT_W         44          // card width (px)
@@ -98,6 +128,11 @@ static bool         s_colon_blink_on[2] = {true, true};
 static int8_t      s_last_second  = -1;
 static int8_t      s_last_minute  = -1;
 
+// ─── MPU6050 sensor ─────────────────────────────────────────────────────
+static Mpu6050    *s_mpu          = nullptr;
+static mpu6050_data_t s_mpu_data   = {0};
+static lv_obj_t    *mpu_label       = nullptr;  // top-left corner
+
 static const char *weekdays_full[] = {
     "Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"
 };
@@ -140,6 +175,10 @@ static void apply_theme(bool is_day) {
     lv_obj_set_style_bg_color(divider_line, fg_text, 0);
     lv_obj_set_style_text_color(date_label, fg_text, 0);
     lv_obj_set_style_text_color(wifi_ip_label, fg_text, 0);
+
+    if (mpu_label) {
+        lv_obj_set_style_text_color(mpu_label, fg_text, 0);
+    }
 
     for (int i = 0; i < 4; i++)
         if (text_line_labels[i])
@@ -323,6 +362,14 @@ void UserApp_UiInit() {
     lv_obj_set_style_text_color(wifi_ip_label, fg_init, 0);
     lv_obj_align(wifi_ip_label, LV_ALIGN_TOP_RIGHT, -6, 4);
 
+    // ── MPU6050 data label (top-left, small) ────────────────────────────────
+    mpu_label = lv_label_create(screen_main);
+    lv_label_set_text(mpu_label, "MPU\n--");
+    lv_obj_set_style_text_font(mpu_label, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(mpu_label, fg_init, 0);
+    lv_obj_set_style_text_align(mpu_label, LV_TEXT_ALIGN_LEFT, 0);
+    lv_obj_set_pos(mpu_label, 4, 4);
+
     // Apply initial theme
     apply_theme(true);
 
@@ -445,6 +492,53 @@ static void update_display() {
             lv_obj_align(wifi_ip_label, LV_ALIGN_TOP_RIGHT, -6, 4);
         }
 
+        // MPU6050 data (read and display)
+        if (s_mpu && mpu_label) {
+            int mpu_ret = s_mpu->read_data(&s_mpu_data);
+            if (mpu_ret == 0) {
+                // Display MPU6050 data - use integer arithmetic to avoid %f
+                // which is not supported by lv_snprintf (and may not work in snprintf either)
+                static char mpu_buf[80];
+
+                // accel_x: convert to string with 1 decimal place
+                int ax_i = (int)s_mpu_data.accel_x;
+                int ax_d = (int)(fabsf(s_mpu_data.accel_x - ax_i) * 10.0f + 0.5f);
+                if (ax_d >= 10) { ax_d = 0; ax_i = (s_mpu_data.accel_x > 0) ? ax_i+1 : ax_i-1; }
+                if (ax_i == 0 && s_mpu_data.accel_x < 0) ax_i = -0;  // handle -0
+
+                // accel_y
+                int ay_i = (int)s_mpu_data.accel_y;
+                int ay_d = (int)(fabsf(s_mpu_data.accel_y - ay_i) * 10.0f + 0.5f);
+                if (ay_d >= 10) { ay_d = 0; ay_i = (s_mpu_data.accel_y > 0) ? ay_i+1 : ay_i-1; }
+
+                // gyro_z: 2 decimal places
+                int gz_i = (int)s_mpu_data.gyro_z;
+                int gz_d = (int)(fabsf(s_mpu_data.gyro_z - gz_i) * 100.0f + 0.5f);
+                if (gz_d >= 100) { gz_d = 0; gz_i = (s_mpu_data.gyro_z > 0) ? gz_i+1 : gz_i-1; }
+
+                // Format: handle sign manually since we can't use %+d reliably
+                char sign_ax = (s_mpu_data.accel_x >= 0) ? '+' : '-';
+                char sign_ay = (s_mpu_data.accel_y >= 0) ? '+' : '-';
+                char sign_gz = (s_mpu_data.gyro_z >= 0) ? '+' : '-';
+
+                // Use lv_snprintf with %d (integers only, always supported)
+                lv_snprintf(mpu_buf, sizeof(mpu_buf),
+                    "aX:%c%d.%d\n aY:%c%d.%d\n gZ:%c%d.%02d",
+                    sign_ax, abs(ax_i), ax_d,
+                    sign_ay, abs(ay_i), ay_d,
+                    sign_gz, abs(gz_i), gz_d);
+
+                lv_label_set_text(mpu_label, mpu_buf);
+            } else {
+                // Read failed, display error
+                lv_label_set_text_fmt(mpu_label, "MPU\nErr:%d", mpu_ret);
+                ESP_LOGW(TAG, "MPU6050 read_data failed: %d", mpu_ret);
+            }
+        } else if (mpu_label) {
+            // s_mpu is null (init failed)
+            lv_label_set_text(mpu_label, "MPU\n--");
+        }
+
         Lvgl_unlock();
     }
 }
@@ -487,9 +581,47 @@ void UserApp_AppInit() {
     ESP_LOGI(TAG, "Initializing I2C (SCL=14, SDA=13)...");
     i2cbus = new I2cMasterBus(14, 13, 0);
 
+    // Scan I2C bus to see all connected devices
+    scan_i2c_bus();
+
     ESP_LOGI(TAG, "Initializing RTC (PCF85063 @ 0x51)...");
     Rtc_Setup(i2cbus, 0x51);
     set_rtc_to_compile_time();
+
+    ESP_LOGI(TAG, "Initializing MPU6050...");
+    
+    // Probe for MPU6050 at both possible addresses (0x68 and 0x69)
+    uint8_t mpu_addr = 0;
+    if (Mpu6050::probe(*i2cbus, 0x68)) {
+        mpu_addr = 0x68;
+        ESP_LOGI(TAG, "MPU6050 found at address 0x68");
+    } else if (Mpu6050::probe(*i2cbus, 0x69)) {
+        mpu_addr = 0x69;
+        ESP_LOGI(TAG, "MPU6050 found at address 0x69 (AD0 pin is high)");
+    } else {
+        ESP_LOGW(TAG, "MPU6050 not found at addresses 0x68 or 0x69");
+        ESP_LOGW(TAG, "Please check:");
+        ESP_LOGW(TAG, "  1. Wiring (SDA, SCL, VCC, GND)");
+        ESP_LOGW(TAG, "  2. Power supply (MPU6050 needs 3.3V)");
+        ESP_LOGW(TAG, "  3. I2C pull-up resistors");
+        ESP_LOGW(TAG, "  4. Correct I2C pins (currently using SDA=GPIO14, SCL=GPIO13)");
+    }
+    
+    if (mpu_addr != 0) {
+        s_mpu = new Mpu6050(*i2cbus, mpu_addr);
+        if (s_mpu) {
+            int ret = s_mpu->init();
+            if (ret != 0) {
+                ESP_LOGW(TAG, "MPU6050 init failed (%d), continuing without sensor", ret);
+                delete s_mpu;
+                s_mpu = nullptr;
+            } else {
+                uint8_t who_am_i = 0;
+                s_mpu->who_am_i(&who_am_i);
+                ESP_LOGI(TAG, "MPU6050 WHO_AM_I=0x%02X - init successful!", who_am_i);
+            }
+        }
+    }
 
     ESP_LOGI(TAG, "App init complete");
 }
