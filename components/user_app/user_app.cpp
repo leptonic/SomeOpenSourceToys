@@ -37,15 +37,24 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <esp_log.h>
+#include <esp_timer.h>
+#include <driver/gpio.h>
 
 #include "user_app.h"
 #include "i2c_equipment.h"
 #include "lvgl_bsp.h"
 #include "mpu6050.h"
 
+#define GPIO18_PIN              18
+#define GYRO_SAMPLE_MS          200     // gyroscope sampling interval
+#define GPIO18_HIGH_DURATION_MS 30000   // GPIO18 stays HIGH for 30s after last trigger
+
 LV_FONT_DECLARE(chinese_16);
 
 static const char *TAG = "ClockApp";
+
+// Gyro motion threshold (m/s²) — runtime configurable via Web
+static float s_gyro_threshold = 2.0f;
 
 // ─── Sensor / RTC objects ────────────────────────────────────────────────────
 static I2cMasterBus *i2cbus = NULL;
@@ -576,6 +585,72 @@ static void ClockTask(void *arg) {
     }
 }
 
+// ─── Motion-triggered GPIO18 control ─────────────────────────────────────────
+// GPIO18 starts LOW. When accel X or Y changes by more than MOTION_THRESHOLD
+// between two consecutive readings, GPIO18 goes HIGH for 30s. Each new trigger
+// extends the HIGH period. If no more triggers occur, GPIO18 returns to LOW.
+//
+// NOTE: We monitor ACCELERATION (accel_x/accel_y), not gyroscope (gyro_x/gyro_y),
+// because that's what's displayed on screen (aX/aY). This ensures the user sees
+// consistent behavior: when the displayed aX value jumps by >3, GPIO18 triggers.
+static void MotionMonitorTask(void *arg) {
+    ESP_LOGI(TAG, "Motion monitor task started (threshold=%.1f m/s², HIGH=%ds, sample=%dms)",
+             s_gyro_threshold, GPIO18_HIGH_DURATION_MS / 1000, GYRO_SAMPLE_MS);
+
+    mpu6050_data_t data;
+    float prev_ax = 0.0f, prev_ay = 0.0f;
+    bool has_prev = false;
+    bool gpio_high = false;
+    int64_t high_until_us = 0;   // esp_timer_get_time() target for auto-OFF
+
+    while (1) {
+        // ── Read sensor & detect motion ────────────────────────────
+        if (s_mpu && s_mpu->read_data(&data) == 0) {
+            if (has_prev) {
+                float dx = fabsf(data.accel_x - prev_ax);
+                float dy = fabsf(data.accel_y - prev_ay);
+
+                if (dx > s_gyro_threshold || dy > s_gyro_threshold) {
+                    int64_t now_us = esp_timer_get_time();
+                    high_until_us = now_us + (int64_t)GPIO18_HIGH_DURATION_MS * 1000;
+
+                    if (!gpio_high) {
+                        gpio_high = true;
+                        gpio_set_level((gpio_num_t)GPIO18_PIN, 1);
+                        ESP_LOGI(TAG, "Motion detected: dAx=%.2f dAy=%.2f -> GPIO18 HIGH (30s)", dx, dy);
+                    } else {
+                        ESP_LOGI(TAG, "Motion retrigger: dAx=%.2f dAy=%.2f -> HIGH extended", dx, dy);
+                    }
+                }
+            }
+            prev_ax = data.accel_x;
+            prev_ay = data.accel_y;
+            has_prev = true;
+        }
+
+        // ── Auto OFF after 30s ──────────────────────────────────────
+        if (gpio_high && esp_timer_get_time() >= high_until_us) {
+            gpio_high = false;
+            gpio_set_level((gpio_num_t)GPIO18_PIN, 0);
+            ESP_LOGI(TAG, "GPIO18 -> LOW (30s elapsed, no more motion)");
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(GYRO_SAMPLE_MS));
+    }
+}
+
+void UserApp_Gpio18Init(void) {
+    gpio_config_t io_conf = {};
+    io_conf.pin_bit_mask  = (1ULL << GPIO18_PIN);
+    io_conf.mode          = GPIO_MODE_OUTPUT;
+    io_conf.pull_up_en    = GPIO_PULLUP_DISABLE;
+    io_conf.pull_down_en  = GPIO_PULLDOWN_DISABLE;
+    io_conf.intr_type     = GPIO_INTR_DISABLE;
+    gpio_config(&io_conf);
+    gpio_set_level((gpio_num_t)GPIO18_PIN, 0);
+    ESP_LOGI(TAG, "GPIO18 configured as output (initial LOW)");
+}
+
 // ─── App init ────────────────────────────────────────────────────────────────
 void UserApp_AppInit() {
     ESP_LOGI(TAG, "Initializing I2C (SCL=14, SDA=13)...");
@@ -624,11 +699,25 @@ void UserApp_AppInit() {
     }
 
     ESP_LOGI(TAG, "App init complete");
+    UserApp_Gpio18Init();
+}
+
+// ─── Gyro threshold (Web-configurable) ──────────────────────────────
+void UserApp_SetGyroThreshold(float thr) {
+    if (thr < 0.1f) thr = 0.1f;
+    if (thr > 20.0f) thr = 20.0f;
+    s_gyro_threshold = thr;
+    ESP_LOGI(TAG, "Gyro threshold set to %.1f m/s²", thr);
+}
+
+float UserApp_GetGyroThreshold(void) {
+    return s_gyro_threshold;
 }
 
 // ─── Task init ───────────────────────────────────────────────────────────────
 void UserApp_TaskInit() {
     xTaskCreatePinnedToCore(ClockTask, "ClockApp", 6 * 1024, NULL, 3, NULL, 1);
+    xTaskCreate(MotionMonitorTask, "MotionMon", 3072, NULL, 2, NULL);
 }
 
 // ─── Set bottom-half text lines (call from any task) ──────────────────────────

@@ -1,5 +1,6 @@
 #include <string.h>
 #include <ctype.h>
+#include <stdlib.h>
 #include "esp_log.h"
 #include "esp_http_server.h"
 
@@ -47,17 +48,21 @@ static const char *INDEX_HTML =
     "<input type=\"text\" id=\"l3\" maxlength=\"30\">"
     "<label>Line 4</label>"
     "<input type=\"text\" id=\"l4\" maxlength=\"30\">"
+    "<label>Gyro Threshold (m/s²)</label>"
+    "<input type=\"number\" id=\"thr\" min=\"0.1\" max=\"20.0\" step=\"0.1\" value=\"2.0\">"
     "<button onclick=\"doUpdate()\">Refresh</button>"
     "<p id=\"status\"></p>"
     "</div>"
     "<script>"
     "function doUpdate(){"
       "var pw=document.getElementById('pw').value;"
+      "var thr=document.getElementById('thr').value;"
       "var params='pw='+encodeURIComponent(pw)"
         "+'&l1='+encodeURIComponent(document.getElementById('l1').value)"
         "+'&l2='+encodeURIComponent(document.getElementById('l2').value)"
         "+'&l3='+encodeURIComponent(document.getElementById('l3').value)"
-        "+'&l4='+encodeURIComponent(document.getElementById('l4').value);"
+        "+'&l4='+encodeURIComponent(document.getElementById('l4').value)"
+        "+'&thr='+encodeURIComponent(thr);"
       "var s=document.getElementById('status');"
       "s.innerText='Sending...';"
       "fetch('/update',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:params})"
@@ -156,6 +161,14 @@ static esp_err_t update_handler(httpd_req_t *req) {
         l3[0] ? l3 : NULL,
         l4[0] ? l4 : NULL
     );
+
+    /* parse gyro threshold */
+    char thr[32] = {0};
+    get_form_value(buf, "thr", thr, sizeof(thr));
+    if (thr[0]) {
+        float thr_val = atof(thr);
+        UserApp_SetGyroThreshold(thr_val);
+    }
 
     httpd_resp_send(req, "OK", 2);
     return ESP_OK;
