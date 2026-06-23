@@ -7,6 +7,7 @@ extern "C" {
 #include <stdint.h>
 #include <stddef.h>
 #include <esp_err.h>
+#include <esp_codec_dev.h>
 #include <driver/gpio.h>
 #include <driver/i2c_master.h>
 
@@ -54,6 +55,13 @@ esp_err_t es8311_test_beep(void);
  * @param minute  0–59
  */
 void es8311_announce_time(int hour, int minute);
+
+/**
+ * Get the esp_codec_dev handle for the output device.
+ * Call after es8311_init() succeeds.
+ * @return esp_codec_dev handle, or NULL if not initialized.
+ */
+esp_codec_dev_handle_t es8311_get_codec_handle(void);
 
 #ifdef __cplusplus
 }

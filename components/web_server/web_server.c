@@ -9,7 +9,7 @@
 
 static const char *TAG = "WebSrv";
 
-#define WEB_PASSWORD "clocktemp"
+#define WEB_PASSWORD "owl2810"
 
 /*
  * HTML page served at GET /

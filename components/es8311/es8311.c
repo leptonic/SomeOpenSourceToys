@@ -212,6 +212,11 @@ void es8311_set_volume(int vol)
     }
 }
 
+esp_codec_dev_handle_t es8311_get_codec_handle(void)
+{
+    return s_playback;
+}
+
 /* ══════════════════════════════════════════════════════════════════════════
  * Internal PCM helpers
  *
@@ -225,6 +230,11 @@ void es8311_set_volume(int vol)
  *
  * esp_codec_dev_write() takes BYTE count, not sample count.
  * ══════════════════════════════════════════════════════════════════════════ */
+
+/* Static buffer — avoids malloc/free and DMA-use-after-free issue.
+ * Max tone: 200ms * 16000Hz * 2ch * 2bytes = 12800 bytes, pad to 16384. */
+#define PCM_BUF_BYTES 16384
+static int16_t s_pcm_buf[PCM_BUF_BYTES / sizeof(int16_t)];
 
 /* Open codec device for playback — mirrors CodecPort_SetInfo("es8311",1,16000,2,16) */
 static esp_err_t prv_open(void)
@@ -255,18 +265,22 @@ static void prv_sine(int16_t *buf, int n_samples, float freq, float amp)
     }
 }
 
-/* Play a pure sine tone. buf_bytes = n_samples * 2 channels * 2 bytes */
+/* Play a pure sine tone using static buffer.
+ * After esp_codec_dev_write(), wait long enough for DMA to consume the data
+ * before we write the next tone. Delay = tone_duration + 20ms margin. */
 static void prv_tone(float freq, int ms, float amp)
 {
     if (s_playback == NULL) return;
-    int n = (SAMPLE_RATE * ms) / 1000;
-    int bytes = n * 2 * sizeof(int16_t);
-    int16_t *buf = (int16_t *)malloc(bytes);
-    if (buf == NULL) { ESP_LOGE(TAG, "OOM"); return; }
-    prv_sine(buf, n, freq, amp);
-    /* mirrors: codec->CodecPort_PlayWrite(data_ptr, 256) in a loop */
-    esp_codec_dev_write(s_playback, buf, bytes);
-    free(buf);
+    int n_samples = (SAMPLE_RATE * ms) / 1000;
+    int bytes = n_samples * 2 * (int)sizeof(int16_t);
+    if (bytes > PCM_BUF_BYTES) {
+        ESP_LOGE(TAG, "Tone too long: %d bytes > %d", bytes, PCM_BUF_BYTES);
+        return;
+    }
+    prv_sine(s_pcm_buf, n_samples, freq, amp);
+    esp_codec_dev_write(s_playback, s_pcm_buf, bytes);
+    /* Wait for DMA to consume the data before we write next tone or close */
+    vTaskDelay(pdMS_TO_TICKS(ms + 20));
 }
 
 /* ══════════════════════════════════════════════════════════════════════════
@@ -278,10 +292,9 @@ esp_err_t es8311_test_beep(void)
     esp_err_t ret = prv_open();
     if (ret != ESP_OK) return ret;
 
-    prv_tone(1000.0f, 150, 0.6f);
-    vTaskDelay(pdMS_TO_TICKS(60));
-    prv_tone(1500.0f, 150, 0.6f);
-    vTaskDelay(pdMS_TO_TICKS(60));
+    prv_tone(1000.0f, 120, 0.6f);
+    vTaskDelay(pdMS_TO_TICKS(40));
+    prv_tone(1500.0f, 120, 0.6f);
 
     esp_codec_dev_close(s_playback);
     ESP_LOGI(TAG, "Test beep done");
@@ -290,6 +303,9 @@ esp_err_t es8311_test_beep(void)
 
 /* ══════════════════════════════════════════════════════════════════════════
  * es8311_announce_time — chime tones for hour + half-hour indicator
+ *
+ * prv_tone() now internally waits for DMA to finish, so inter-tone delays
+ * are pure gaps (30-150ms) between tones for natural pacing.
  * ══════════════════════════════════════════════════════════════════════════ */
 void es8311_announce_time(int hour, int minute)
 {
@@ -298,23 +314,23 @@ void es8311_announce_time(int hour, int minute)
     if (ret != ESP_OK) return;
 
     /* Attention: rising two-tone */
-    prv_tone(800.0f,  120, 0.5f);
-    vTaskDelay(pdMS_TO_TICKS(60));
-    prv_tone(1200.0f, 120, 0.5f);
-    vTaskDelay(pdMS_TO_TICKS(200));
+    prv_tone(800.0f,  80, 0.5f);
+    vTaskDelay(pdMS_TO_TICKS(40));
+    prv_tone(1200.0f, 80, 0.5f);
+    vTaskDelay(pdMS_TO_TICKS(150));
 
     /* Hour chimes (12-hour format) */
     int h = hour % 12;
     if (h == 0) h = 12;
     for (int i = 0; i < h; i++) {
-        prv_tone(1100.0f, 120, 0.45f);
-        if (i < h - 1) vTaskDelay(pdMS_TO_TICKS(180));
+        prv_tone(1100.0f, 100, 0.45f);
+        if (i < h - 1) vTaskDelay(pdMS_TO_TICKS(120));
     }
 
     /* Half-hour indicator */
     if (minute >= 30) {
-        vTaskDelay(pdMS_TO_TICKS(250));
-        prv_tone(660.0f, 150, 0.35f);
+        vTaskDelay(pdMS_TO_TICKS(200));
+        prv_tone(660.0f, 120, 0.35f);
     }
 
     esp_codec_dev_close(s_playback);

@@ -42,9 +42,11 @@
 
 #include "user_app.h"
 #include "i2c_equipment.h"
+#include "adc_bsp.h"
 #include "lvgl_bsp.h"
 #include "mpu6050.h"
 #include "es8311.h"
+#include "voice_player.h"
 
 #define GPIO18_PIN              18
 #define GYRO_SAMPLE_MS          200     // gyroscope sampling interval
@@ -125,6 +127,7 @@ static lv_obj_t    *colon_labels[2];
 static lv_obj_t    *divider_line;
 static lv_obj_t    *date_label;
 static lv_obj_t    *wifi_ip_label;     // top-right corner
+static lv_obj_t    *battery_label;     // top-left corner
 static lv_obj_t    *text_line_labels[4]; // bottom-half 4 text lines
 
 static bool         theme_is_day = true;
@@ -141,8 +144,6 @@ static int8_t      s_last_minute  = -1;
 // ─── MPU6050 sensor ─────────────────────────────────────────────────────
 static Mpu6050    *s_mpu          = nullptr;
 static mpu6050_data_t s_mpu_data   = {0};
-static lv_obj_t    *mpu_label       = nullptr;  // top-left corner
-
 static const char *weekdays_full[] = {
     "Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"
 };
@@ -185,10 +186,7 @@ static void apply_theme(bool is_day) {
     lv_obj_set_style_bg_color(divider_line, fg_text, 0);
     lv_obj_set_style_text_color(date_label, fg_text, 0);
     lv_obj_set_style_text_color(wifi_ip_label, fg_text, 0);
-
-    if (mpu_label) {
-        lv_obj_set_style_text_color(mpu_label, fg_text, 0);
-    }
+    lv_obj_set_style_text_color(battery_label, fg_text, 0);
 
     for (int i = 0; i < 4; i++)
         if (text_line_labels[i])
@@ -372,13 +370,12 @@ void UserApp_UiInit() {
     lv_obj_set_style_text_color(wifi_ip_label, fg_init, 0);
     lv_obj_align(wifi_ip_label, LV_ALIGN_TOP_RIGHT, -6, 4);
 
-    // ── MPU6050 data label (top-left, small) ────────────────────────────────
-    mpu_label = lv_label_create(screen_main);
-    lv_label_set_text(mpu_label, "MPU\n--");
-    lv_obj_set_style_text_font(mpu_label, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(mpu_label, fg_init, 0);
-    lv_obj_set_style_text_align(mpu_label, LV_TEXT_ALIGN_LEFT, 0);
-    lv_obj_set_pos(mpu_label, 4, 4);
+    // ── Battery percentage (top-left, small) ─────────────────────────────
+    battery_label = lv_label_create(screen_main);
+    lv_label_set_text(battery_label, "BAT:--%");
+    lv_obj_set_style_text_font(battery_label, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(battery_label, fg_init, 0);
+    lv_obj_align(battery_label, LV_ALIGN_TOP_LEFT, 6, 4);
 
     // Apply initial theme
     apply_theme(true);
@@ -502,51 +499,17 @@ static void update_display() {
             lv_obj_align(wifi_ip_label, LV_ALIGN_TOP_RIGHT, -6, 4);
         }
 
-        // MPU6050 data (read and display)
-        if (s_mpu && mpu_label) {
-            int mpu_ret = s_mpu->read_data(&s_mpu_data);
-            if (mpu_ret == 0) {
-                // Display MPU6050 data - use integer arithmetic to avoid %f
-                // which is not supported by lv_snprintf (and may not work in snprintf either)
-                static char mpu_buf[80];
+        // MPU6050 data (read for motion detection only)
+        if (s_mpu) {
+            s_mpu->read_data(&s_mpu_data);
+        }
 
-                // accel_x: convert to string with 1 decimal place
-                int ax_i = (int)s_mpu_data.accel_x;
-                int ax_d = (int)(fabsf(s_mpu_data.accel_x - ax_i) * 10.0f + 0.5f);
-                if (ax_d >= 10) { ax_d = 0; ax_i = (s_mpu_data.accel_x > 0) ? ax_i+1 : ax_i-1; }
-                if (ax_i == 0 && s_mpu_data.accel_x < 0) ax_i = -0;  // handle -0
-
-                // accel_y
-                int ay_i = (int)s_mpu_data.accel_y;
-                int ay_d = (int)(fabsf(s_mpu_data.accel_y - ay_i) * 10.0f + 0.5f);
-                if (ay_d >= 10) { ay_d = 0; ay_i = (s_mpu_data.accel_y > 0) ? ay_i+1 : ay_i-1; }
-
-                // gyro_z: 2 decimal places
-                int gz_i = (int)s_mpu_data.gyro_z;
-                int gz_d = (int)(fabsf(s_mpu_data.gyro_z - gz_i) * 100.0f + 0.5f);
-                if (gz_d >= 100) { gz_d = 0; gz_i = (s_mpu_data.gyro_z > 0) ? gz_i+1 : gz_i-1; }
-
-                // Format: handle sign manually since we can't use %+d reliably
-                char sign_ax = (s_mpu_data.accel_x >= 0) ? '+' : '-';
-                char sign_ay = (s_mpu_data.accel_y >= 0) ? '+' : '-';
-                char sign_gz = (s_mpu_data.gyro_z >= 0) ? '+' : '-';
-
-                // Use lv_snprintf with %d (integers only, always supported)
-                lv_snprintf(mpu_buf, sizeof(mpu_buf),
-                    "aX:%c%d.%d\n aY:%c%d.%d\n gZ:%c%d.%02d",
-                    sign_ax, abs(ax_i), ax_d,
-                    sign_ay, abs(ay_i), ay_d,
-                    sign_gz, abs(gz_i), gz_d);
-
-                lv_label_set_text(mpu_label, mpu_buf);
-            } else {
-                // Read failed, display error
-                lv_label_set_text_fmt(mpu_label, "MPU\nErr:%d", mpu_ret);
-                ESP_LOGW(TAG, "MPU6050 read_data failed: %d", mpu_ret);
-            }
-        } else if (mpu_label) {
-            // s_mpu is null (init failed)
-            lv_label_set_text(mpu_label, "MPU\n--");
+        // Battery level (update every 10 seconds)
+        static int bat_counter = 0;
+        if (++bat_counter >= 10) {
+            bat_counter = 0;
+            uint8_t bat = Adc_GetBatteryLevel();
+            lv_label_set_text_fmt(battery_label, "BAT:%d%%", (int)bat);
         }
 
         Lvgl_unlock();
@@ -627,7 +590,7 @@ static void MotionMonitorTask(void *arg) {
                         int ann_hour   = timeinfo.tm_hour;
                         int ann_minute = timeinfo.tm_min;
                         ESP_LOGI(TAG, "Announcing time: %02d:%02d", ann_hour, ann_minute);
-                        es8311_announce_time(ann_hour, ann_minute);
+                        voice_player_announce_time(ann_hour, ann_minute);
                     } else {
                         ESP_LOGI(TAG, "Motion retrigger: dAx=%.2f dAy=%.2f -> HIGH extended", dx, dy);
                     }
@@ -665,6 +628,10 @@ void UserApp_Gpio18Init(void) {
 void UserApp_AppInit() {
     ESP_LOGI(TAG, "Initializing I2C (SCL=14, SDA=13)...");
     i2cbus = new I2cMasterBus(14, 13, 0);
+
+    // Initialize ADC for battery monitoring (GPIO4, ADC1_CH3)
+    ESP_LOGI(TAG, "Initializing ADC (GPIO4) for battery monitoring...");
+    Adc_PortInit();
 
     // Scan I2C bus to see all connected devices
     scan_i2c_bus();
@@ -718,6 +685,17 @@ void UserApp_AppInit() {
         ESP_LOGI(TAG, "ES8311 init OK, playing startup test beep...");
         es8311_test_beep();
         ESP_LOGI(TAG, "ES8311 audio ready");
+
+        // Initialize voice player with flash voice_data partition
+        esp_codec_dev_handle_t codec = es8311_get_codec_handle();
+        voice_player_set_codec(codec);
+        esp_err_t vp_ret = voice_player_init();
+        if (vp_ret == ESP_OK) {
+            ESP_LOGI(TAG, "Voice player ready (human voice announcement)");
+        } else {
+            ESP_LOGW(TAG, "Voice player init failed (%s), will fall back to beep tones",
+                     esp_err_to_name(vp_ret));
+        }
     } else {
         ESP_LOGW(TAG, "ES8311 init failed (%s), voice announcement disabled",
                    esp_err_to_name(audio_ret));
@@ -739,7 +717,7 @@ float UserApp_GetGyroThreshold(void) {
 // ─── Task init ───────────────────────────────────────────────────────────────
 void UserApp_TaskInit() {
     xTaskCreatePinnedToCore(ClockTask, "ClockApp", 6 * 1024, NULL, 3, NULL, 1);
-    xTaskCreate(MotionMonitorTask, "MotionMon", 3072, NULL, 2, NULL);
+    xTaskCreate(MotionMonitorTask, "MotionMon", 8192, NULL, 3, NULL);
 }
 
 // ─── Set bottom-half text lines (call from any task) ──────────────────────────

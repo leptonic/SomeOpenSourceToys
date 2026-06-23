@@ -3,11 +3,13 @@ idf_component_register(
     "display_bsp.cpp"
     "i2c_bsp.cpp"
     "i2c_equipment.cpp"
+    "adc_bsp.cpp"
     REQUIRES
     esp_driver_gpio
     esp_driver_spi
     esp_driver_i2c
     esp_lcd
+    esp_adc
     PRIV_REQUIRES 
     driver
     esp_timer
