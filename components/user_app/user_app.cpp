@@ -44,6 +44,7 @@
 #include "i2c_equipment.h"
 #include "lvgl_bsp.h"
 #include "mpu6050.h"
+#include "es8311.h"
 
 #define GPIO18_PIN              18
 #define GYRO_SAMPLE_MS          200     // gyroscope sampling interval
@@ -618,6 +619,15 @@ static void MotionMonitorTask(void *arg) {
                         gpio_high = true;
                         gpio_set_level((gpio_num_t)GPIO18_PIN, 1);
                         ESP_LOGI(TAG, "Motion detected: dAx=%.2f dAy=%.2f -> GPIO18 HIGH (30s)", dx, dy);
+
+                        // ── Voice time announcement ─────────────────────
+                        time_t now = time(NULL);
+                        struct tm timeinfo;
+                        localtime_r(&now, &timeinfo);
+                        int ann_hour   = timeinfo.tm_hour;
+                        int ann_minute = timeinfo.tm_min;
+                        ESP_LOGI(TAG, "Announcing time: %02d:%02d", ann_hour, ann_minute);
+                        es8311_announce_time(ann_hour, ann_minute);
                     } else {
                         ESP_LOGI(TAG, "Motion retrigger: dAx=%.2f dAy=%.2f -> HIGH extended", dx, dy);
                     }
@@ -700,6 +710,18 @@ void UserApp_AppInit() {
 
     ESP_LOGI(TAG, "App init complete");
     UserApp_Gpio18Init();
+
+    // Initialize ES8311 audio codec (I2S TDM duplex + I2C, share bus with sensors)
+    ESP_LOGI(TAG, "Initializing ES8311 audio codec...");
+    esp_err_t audio_ret = es8311_init(i2cbus->Get_I2cBusHandle());
+    if (audio_ret == ESP_OK) {
+        ESP_LOGI(TAG, "ES8311 init OK, playing startup test beep...");
+        es8311_test_beep();
+        ESP_LOGI(TAG, "ES8311 audio ready");
+    } else {
+        ESP_LOGW(TAG, "ES8311 init failed (%s), voice announcement disabled",
+                   esp_err_to_name(audio_ret));
+    }
 }
 
 // ─── Gyro threshold (Web-configurable) ──────────────────────────────

@@ -1,4 +1,14 @@
 dependencies:
+  espressif/esp_codec_dev:
+    component_hash: 896c67360ae1f8dedaf8a53dfe48c015317fa455f061a5165307892296990028
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=4.0'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.5.10
   idf:
     source:
       type: idf
@@ -11,8 +21,9 @@ dependencies:
       type: service
     version: 9.5.0
 direct_dependencies:
+- espressif/esp_codec_dev
 - idf
 - lvgl/lvgl
-manifest_hash: 9c3294211aed2766b20ecd92f6dca20ff9fcdacb64298f99ef385b909c7f0c36
+manifest_hash: ba23e29b486b50b594094ac0de298b1ed0bcdd6ed83fb67024016d511d1e67a9
 target: esp32s3
 version: 2.0.0
