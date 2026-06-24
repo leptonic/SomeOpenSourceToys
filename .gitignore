@@ -1,0 +1,11 @@
+*.ino.eep
+*.ino.elf
+*.ino.hex
+*.ino.lst
+*.ino.map
+*.ino.pre
+__pycache__/
+*.pyc
+.DS_Store
+*.bak
+* - Copy.*
